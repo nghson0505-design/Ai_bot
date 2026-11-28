@@ -2,8 +2,8 @@ name: Crypto Chart Analysis
 
 on:
   schedule:
-    - cron: "0 */4 * * *"   # mỗi 4 giờ (giờ UTC)
-  workflow_dispatch:         # cho phép bấm chạy tay
+    - cron: "0 */4 * * *"
+  workflow_dispatch:
 
 jobs:
   analyze:
@@ -18,11 +18,7 @@ jobs:
           cache: pip
 
       - run: pip install -r requirements.txt
-      - name: Test Telegram
-        run: |
-          curl -s "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
-            -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
-            -d text="test tu GitHub"
+
       - name: Run bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
