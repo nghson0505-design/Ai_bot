@@ -1,0 +1,10 @@
+Upload len GitHub (goc repo):
+- bot.py
+- requirements.txt
+
+File analysis.yml phai nam o: .github/workflows/analysis.yml
+-> Tren GitHub: Add file > Create new file > go ten ".github/workflows/analysis.yml"
+   roi dan noi dung file analysis.yml vao.
+
+gitignore.txt: tao file ten ".gitignore" va dan noi dung vao (tuy chon).
+env_example.txt: chi de tham khao, KHONG upload key that len GitHub.
