@@ -1,0 +1,28 @@
+name: Crypto Chart Analysis
+
+on:
+  schedule:
+    - cron: "0 */4 * * *"   # mỗi 4 giờ (giờ UTC)
+  workflow_dispatch:         # cho phép bấm chạy tay
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Run bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          INTERVAL: ${{ vars.INTERVAL || '4h' }}
+        run: python bot.py --once
