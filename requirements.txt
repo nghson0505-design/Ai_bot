@@ -1,5 +1,6 @@
 requests
 pandas
 mplfinance
+six
 anthropic
 python-dotenv
