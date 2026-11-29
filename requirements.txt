@@ -1,0 +1,5 @@
+requests
+pandas
+mplfinance
+six
+python-dotenv

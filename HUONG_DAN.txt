@@ -1,0 +1,10 @@
+Repo GitHub can co:
+  bot.py                          (goc repo)
+  requirements.txt                (goc repo)
+  .github/workflows/analysis.yml  (noi dung lay tu file analysis.yml)
+  .gitignore                      (noi dung lay tu gitignore.txt, tuy chon)
+
+Secrets can tao (Settings > Secrets and variables > Actions):
+  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, GEMINI_API_KEY
+
+Khong upload env_example.txt va khong dua key that vao code.
