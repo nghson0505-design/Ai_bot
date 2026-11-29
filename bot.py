@@ -21,7 +21,7 @@ GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
 INTERVAL = os.getenv("INTERVAL", "4h")           # 15m, 1h, 4h, 1d ...
 RUN_EVERY_MIN = int(os.getenv("RUN_EVERY_MIN", "240"))
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 CANDLES_SHOWN = 100
 
 
@@ -173,9 +173,8 @@ Lưu ý: đây không phải lời khuyên đầu tư."""
             ]
         }],
         "generationConfig": {
-            "maxOutputTokens": 1200,
+            "maxOutputTokens": 4000,
             "temperature": 0.4,
-            "thinkingConfig": {"thinkingBudget": 0},
         },
     }
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
