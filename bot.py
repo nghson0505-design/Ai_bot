@@ -174,6 +174,7 @@ Lưu ý: đây không phải lời khuyên đầu tư."""
         }],
         "generationConfig": {
             "maxOutputTokens": 4000,
+            "thinkingConfig": {"thinkingLevel": "low"},
             "temperature": 0.4,
         },
     }
@@ -181,8 +182,16 @@ Lưu ý: đây không phải lời khuyên đầu tư."""
     headers = {"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"}
 
     last_err = None
-    for attempt in range(4):  # thử lại khi bị giới hạn lượt gọi (429) hoặc quá tải (503)
-        r = requests.post(url, headers=headers, json=body, timeout=90)
+    for attempt in range(3):
+        try:
+            r = requests.post(url, headers=headers, json=body, timeout=120)
+        except requests.exceptions.Timeout:
+            last_err = "timeout"
+            continue
+        # model không hỗ trợ thinkingConfig -> bỏ đi rồi thử lại
+        if r.status_code == 400 and "thinking" in r.text.lower() and "thinkingConfig" in body["generationConfig"]:
+            del body["generationConfig"]["thinkingConfig"]
+            continue
         if r.status_code in (429, 500, 503):
             last_err = f"{r.status_code}: {r.text[:200]}"
             time.sleep(15 * (attempt + 1))
@@ -194,7 +203,31 @@ Lưu ý: đây không phải lời khuyên đầu tư."""
             return data["candidates"][0]["content"]["parts"][0]["text"].strip()
         except (KeyError, IndexError):
             raise RuntimeError(f"Gemini trả về rỗng: {str(data)[:300]}")
-    raise RuntimeError(f"Gemini quá tải, đã thử lại 4 lần: {last_err}")
+    raise RuntimeError(f"Gemini không phản hồi sau 3 lần: {last_err}")
+
+
+def rule_based(info: dict) -> str:
+    """Nhận định theo luật, dùng khi AI lỗi để vẫn có tin gửi về Telegram."""
+    p = info["price"]
+    score = 0
+    score += 1 if p > info["ema50"] else -1
+    score += 1 if p > info["ema200"] else -1
+    score += 1 if info["macd_hist"] > 0 else -1
+    if info["rsi14"] > 70:
+        rsi_note, score = "quá mua", score - 1
+    elif info["rsi14"] < 30:
+        rsi_note, score = "quá bán", score + 1
+    else:
+        rsi_note = "trung tính"
+    bias = "TĂNG" if score >= 2 else "GIẢM" if score <= -2 else "ĐI NGANG"
+    return (
+        "(AI tạm thời lỗi - nhận định theo chỉ báo)\n"
+        f"Giá: {p} | EMA20: {info['ema20']} | EMA50: {info['ema50']} | EMA200: {info['ema200']}\n"
+        f"RSI14: {info['rsi14']} ({rsi_note}) | MACD hist: {info['macd_hist']}\n"
+        f"Hỗ trợ: {info['support_50']} | Kháng cự: {info['resistance_50']}\n"
+        f"Nghiêng về: {bias}\n"
+        "Lưu ý: đây không phải lời khuyên đầu tư."
+    )
 
 
 # ---------- 5. Gửi Telegram ----------
@@ -225,7 +258,11 @@ def run_once():
             info = summarize(df)
             path = f"/tmp/{symbol}_{INTERVAL}.png" if os.name != "nt" else f"{symbol}_{INTERVAL}.png"
             draw_chart(df, symbol, info, path)
-            analysis = ai_analyze(symbol, info, path)
+            try:
+                analysis = ai_analyze(symbol, info, path)
+            except Exception as e:
+                print(f"[CẢNH BÁO] {symbol}: AI lỗi, dùng nhận định theo chỉ báo: {e}")
+                analysis = rule_based(info)
             caption = f"{symbol} ({INTERVAL}) - Giá: {info['price']} | RSI: {info['rsi14']}"
             send_telegram(path, caption, f"📊 {symbol}\n\n{analysis}")
             print(f"[OK] {symbol}")
