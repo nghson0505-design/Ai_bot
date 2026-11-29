@@ -110,6 +110,97 @@ def summarize(df: pd.DataFrame) -> dict:
     }
 
 
+# ---------- 2b. Luật vào lệnh do CODE tính (AI chỉ giải thích) ----------
+def daily_trend(symbol: str):
+    """Xu hướng khung 1D từ nến đã đóng. Lỗi thì trả None (bot vẫn chạy tiếp)."""
+    try:
+        d = get_klines(symbol, "1d", 300).iloc[:-1]
+        c = d["Close"]
+        ema50 = float(c.ewm(span=50, adjust=False).mean().iloc[-1])
+        ema200 = float(c.ewm(span=200, adjust=False).mean().iloc[-1])
+        close = float(c.iloc[-1])
+        if close > ema200 and ema50 > ema200:
+            side = "UP"
+        elif close < ema200 and ema50 < ema200:
+            side = "DOWN"
+        else:
+            side = "NGANG"
+        return {"side": side, "close": round(close, 2),
+                "ema50": round(ema50, 2), "ema200": round(ema200, 2)}
+    except Exception as e:
+        print(f"[CẢNH BÁO] {symbol}: không lấy được khung 1D: {e}")
+        return None
+
+
+def make_plan(df: pd.DataFrame, trend) -> dict:
+    """Đánh theo xu hướng: 1D xác định hướng, 4H chờ hồi về EMA50 + RSI quay lại."""
+    c, h, l = df["Close"], df["High"], df["Low"]
+    prev_c = c.shift()
+    tr = pd.concat([h - l, (h - prev_c).abs(), (l - prev_c).abs()], axis=1).max(axis=1)
+    atr = float(tr.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+    entry = float(c.iloc[-1])
+    ema50 = float(df["EMA50"].iloc[-1])
+    rsi_now, rsi_prev = float(df["RSI"].iloc[-1]), float(df["RSI"].iloc[-2])
+    recent = df.tail(5)
+
+    plan = {"tin_hieu": "KHONG THAM GIA", "xu_huong_1D": trend["side"] if trend else "KHONG RO",
+            "atr14": round(atr, 2), "ly_do": ""}
+    if not trend:
+        plan["ly_do"] = "Không lấy được dữ liệu khung 1D"
+        return plan
+    if trend["side"] == "NGANG":
+        plan["ly_do"] = "Xu hướng 1D chưa rõ (giá/EMA50/EMA200 không cùng chiều)"
+        return plan
+
+    if trend["side"] == "UP":
+        side = "LONG"
+        conds = [
+            ("giá hồi về sát EMA50 (4H)", recent["Low"].min() <= ema50 + 0.5 * atr),
+            ("nến đóng cửa trên EMA50", entry > ema50),
+            ("RSI trước đó trong 40-50", 40 <= rsi_prev <= 50),
+            ("RSI quay lên", rsi_now > rsi_prev),
+        ]
+    else:
+        side = "SHORT"
+        conds = [
+            ("giá hồi lên sát EMA50 (4H)", recent["High"].max() >= ema50 - 0.5 * atr),
+            ("nến đóng cửa dưới EMA50", entry < ema50),
+            ("RSI trước đó trong 50-60", 50 <= rsi_prev <= 60),
+            ("RSI quay xuống", rsi_now < rsi_prev),
+        ]
+
+    missing = [name for name, ok in conds if not ok]
+    if missing:
+        plan["ly_do"] = f"Xu hướng 1D {trend['side']} nhưng chưa đủ điều kiện: " + "; ".join(missing)
+        return plan
+
+    risk = 1.5 * atr
+    sign = 1 if side == "LONG" else -1
+    plan.update({
+        "tin_hieu": side,
+        "vao_lenh": round(entry, 2),
+        "cat_lo": round(entry - sign * risk, 2),
+        "chot_loi_1": round(entry + sign * risk, 2),       # RR 1:1
+        "chot_loi_2": round(entry + sign * 2 * risk, 2),   # RR 1:2
+        "vi_the_pct_von": round(1 / (risk / entry), 1),    # nếu rủi ro 1% vốn/lệnh
+        "ly_do": "Đủ điều kiện: 1D cùng hướng, hồi về EMA50, RSI quay lại",
+    })
+    return plan
+
+
+def plan_text(plan: dict) -> str:
+    if plan["tin_hieu"] == "KHONG THAM GIA":
+        return (f"🔎 Kế hoạch (do code tính): KHÔNG THAM GIA\n"
+                f"Xu hướng 1D: {plan['xu_huong_1D']} | ATR14: {plan['atr14']}\n"
+                f"Lý do: {plan['ly_do']}")
+    icon = "🟢" if plan["tin_hieu"] == "LONG" else "🔴"
+    return (f"{icon} Kế hoạch (do code tính): {plan['tin_hieu']}\n"
+            f"Vào lệnh: {plan['vao_lenh']} | Cắt lỗ: {plan['cat_lo']}\n"
+            f"Chốt lời 1 (1R): {plan['chot_loi_1']} | Chốt lời 2 (2R): {plan['chot_loi_2']}\n"
+            f"Nếu rủi ro 1% vốn/lệnh: vị thế khoảng {plan['vi_the_pct_von']}% vốn (trên 100% là cần đòn bẩy)\n"
+            f"ATR14: {plan['atr14']} | Cắt lỗ = 1.5 x ATR")
+
+
 # ---------- 3. Vẽ chart ----------
 def draw_chart(df: pd.DataFrame, symbol: str, info: dict, path: str):
     d = df.tail(CANDLES_SHOWN)
@@ -225,6 +316,10 @@ def ai_analyze(symbol: str, info: dict, image_path: str) -> str:
 dựa trên ảnh chart đính kèm và số liệu chỉ báo sau:
 {info}
 
+Mục ke_hoach trong số liệu là kế hoạch do hệ thống tính sẵn. Bạn chỉ giải thích, KHÔNG tự nghĩ ra
+mức vào lệnh, cắt lỗ, chốt lời mới; chỉ được nhắc các mức có trong ke_hoach. Nếu tin_hieu là
+KHONG THAM GIA thì nói rõ nên đứng ngoài và nêu lý do.
+
 Trả lời bằng tiếng Việt, ngắn gọn (tối đa ~900 ký tự), không dùng markdown, theo format:
 Xu hướng: ...
 Hỗ trợ / Kháng cự: ...
@@ -317,8 +412,10 @@ def run_once():
     failed = False
     for symbol in SYMBOLS:
         try:
-            df = add_indicators(get_klines(symbol, INTERVAL))
+            df = add_indicators(get_klines(symbol, INTERVAL).iloc[:-1])  # bỏ nến chưa đóng
             info = summarize(df)
+            plan = make_plan(df, daily_trend(symbol))
+            info["ke_hoach"] = plan
             path = f"/tmp/{symbol}_{INTERVAL}.png" if os.name != "nt" else f"{symbol}_{INTERVAL}.png"
             draw_chart(df, symbol, info, path)
             try:
@@ -327,7 +424,7 @@ def run_once():
                 print(f"[CẢNH BÁO] {symbol}: AI lỗi, dùng nhận định theo chỉ báo: {e}")
                 analysis = rule_based(info) + f"\n\nLý do AI lỗi: {str(e)[:700]}"
             caption = f"{symbol} ({INTERVAL}) - Giá: {info['price']} | RSI: {info['rsi14']}"
-            send_telegram(path, caption, f"📊 {symbol}\n\n{analysis}")
+            send_telegram(path, caption, f"📊 {symbol}\n\n{plan_text(plan)}\n\n{analysis}")
             print(f"[OK] {symbol}")
         except Exception as e:
             failed = True
