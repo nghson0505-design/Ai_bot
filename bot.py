@@ -310,7 +310,7 @@ def run_once():
                 analysis = ai_analyze(symbol, info, path)
             except Exception as e:
                 print(f"[CẢNH BÁO] {symbol}: AI lỗi, dùng nhận định theo chỉ báo: {e}")
-                analysis = rule_based(info)
+                analysis = rule_based(info) + f"\n\nLý do AI lỗi: {str(e)[:700]}"
             caption = f"{symbol} ({INTERVAL}) - Giá: {info['price']} | RSI: {info['rsi14']}"
             send_telegram(path, caption, f"📊 {symbol}\n\n{analysis}")
             print(f"[OK] {symbol}")
