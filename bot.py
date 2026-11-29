@@ -148,7 +148,71 @@ def draw_chart(df: pd.DataFrame, symbol: str, info: dict, path: str):
 
 
 # ---------- 4. Phân tích bằng AI ----------
+API = "https://generativelanguage.googleapis.com/v1beta"
+BAD_WORDS = ("image", "tts", "live", "audio", "embedding", "robotics", "computer", "learnlm")
+_working_model = None
+_ai_dead = False
+
+
+def _headers():
+    return {"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"}
+
+
+def discover_models() -> list:
+    """Hỏi Google xem key này dùng được model flash nào (tránh lỗi sai tên model)."""
+    try:
+        r = requests.get(f"{API}/models", params={"pageSize": 200}, headers=_headers(), timeout=20)
+        r.raise_for_status()
+    except Exception as e:
+        print(f"[AI] Không lấy được danh sách model: {e}")
+        return []
+    names = []
+    for m in r.json().get("models", []):
+        n = m.get("name", "").replace("models/", "")
+        if "generateContent" not in m.get("supportedGenerationMethods", []):
+            continue
+        if "flash" not in n or any(w in n for w in BAD_WORDS):
+            continue
+        names.append(n)
+    names.sort(reverse=True)                      # bản mới trước
+    names.sort(key=lambda n: "lite" in n)         # bản lite xếp sau
+    return names
+
+
+def call_gemini(model: str, prompt: str, b64: str, use_thinking: bool = True) -> str:
+    body = {
+        "contents": [{"parts": [
+            {"inline_data": {"mime_type": "image/png", "data": b64}},
+            {"text": prompt},
+        ]}],
+        "generationConfig": {"maxOutputTokens": 4000, "temperature": 0.4},
+    }
+    if use_thinking:
+        body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "low"}
+
+    for attempt in range(2):
+        r = requests.post(f"{API}/models/{model}:generateContent",
+                          headers=_headers(), json=body, timeout=60)
+        if r.status_code in (429, 503) and attempt == 0:
+            time.sleep(10)
+            continue
+        if r.status_code == 400 and use_thinking and "thinking" in r.text.lower():
+            return call_gemini(model, prompt, b64, use_thinking=False)
+        if not r.ok:
+            raise RuntimeError(f"{r.status_code}: {r.text[:200]}")
+        parts = r.json()["candidates"][0]["content"]["parts"]
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+        if not text:
+            raise RuntimeError("trả về rỗng")
+        return text
+    raise RuntimeError("quá tải (429/503)")
+
+
 def ai_analyze(symbol: str, info: dict, image_path: str) -> str:
+    global _working_model, _ai_dead
+    if _ai_dead:
+        raise RuntimeError("AI đã lỗi ở coin trước, bỏ qua để tiết kiệm thời gian")
+
     with open(image_path, "rb") as f:
         b64 = base64.b64encode(f.read()).decode()
 
@@ -165,45 +229,29 @@ Kịch bản giảm: ...
 Nhận định: TĂNG / GIẢM / ĐI NGANG (kèm mức độ tự tin %)
 Lưu ý: đây không phải lời khuyên đầu tư."""
 
-    body = {
-        "contents": [{
-            "parts": [
-                {"inline_data": {"mime_type": "image/png", "data": b64}},
-                {"text": prompt},
-            ]
-        }],
-        "generationConfig": {
-            "maxOutputTokens": 4000,
-            "thinkingConfig": {"thinkingLevel": "low"},
-            "temperature": 0.4,
-        },
-    }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
-    headers = {"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"}
+    if _working_model:
+        candidates = [_working_model]
+    else:
+        candidates = [MODEL]
+        for n in discover_models():
+            if n not in candidates:
+                candidates.append(n)
+        candidates = candidates[:4]
+        print(f"[AI] Model sẽ thử: {candidates}")
 
-    last_err = None
-    for attempt in range(3):
+    errors = []
+    for model in candidates:
         try:
-            r = requests.post(url, headers=headers, json=body, timeout=120)
-        except requests.exceptions.Timeout:
-            last_err = "timeout"
-            continue
-        # model không hỗ trợ thinkingConfig -> bỏ đi rồi thử lại
-        if r.status_code == 400 and "thinking" in r.text.lower() and "thinkingConfig" in body["generationConfig"]:
-            del body["generationConfig"]["thinkingConfig"]
-            continue
-        if r.status_code in (429, 500, 503):
-            last_err = f"{r.status_code}: {r.text[:200]}"
-            time.sleep(15 * (attempt + 1))
-            continue
-        if not r.ok:
-            raise RuntimeError(f"Gemini lỗi {r.status_code}: {r.text[:300]}")
-        data = r.json()
-        try:
-            return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-        except (KeyError, IndexError):
-            raise RuntimeError(f"Gemini trả về rỗng: {str(data)[:300]}")
-    raise RuntimeError(f"Gemini không phản hồi sau 3 lần: {last_err}")
+            text = call_gemini(model, prompt, b64)
+            _working_model = model
+            print(f"[AI] Dùng model {model}")
+            return text
+        except Exception as e:
+            errors.append(f"{model}: {e}")
+            print(f"[AI] {model} lỗi: {e}")
+    if not _working_model:
+        _ai_dead = True
+    raise RuntimeError(" | ".join(errors))
 
 
 def rule_based(info: dict) -> str:
