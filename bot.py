@@ -149,9 +149,11 @@ def draw_chart(df: pd.DataFrame, symbol: str, info: dict, path: str):
 
 # ---------- 4. Phân tích bằng AI ----------
 API = "https://generativelanguage.googleapis.com/v1beta"
-BAD_WORDS = ("image", "tts", "live", "audio", "embedding", "robotics", "computer", "learnlm")
+BAD_WORDS = ("image", "tts", "live", "audio", "embedding", "robotics", "computer", "learnlm",
+             "omni", "preview", "exp", "thinking")
 _working_model = None
 _ai_dead = False
+_ai_dead_reason = ""
 
 
 def _headers():
@@ -179,44 +181,47 @@ def discover_models() -> list:
     return names
 
 
-def call_gemini(model: str, prompt: str, b64: str, use_thinking: bool = True) -> str:
+def call_gemini(model: str, prompt: str, b64: str, with_image: bool = True,
+                use_thinking: bool = True) -> str:
+    parts = []
+    if with_image:
+        parts.append({"inline_data": {"mime_type": "image/png", "data": b64}})
+    parts.append({"text": prompt})
     body = {
-        "contents": [{"parts": [
-            {"inline_data": {"mime_type": "image/png", "data": b64}},
-            {"text": prompt},
-        ]}],
+        "contents": [{"parts": parts}],
         "generationConfig": {"maxOutputTokens": 4000, "temperature": 0.4},
     }
     if use_thinking:
         body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "low"}
 
-    for attempt in range(2):
+    for attempt in range(3):
         r = requests.post(f"{API}/models/{model}:generateContent",
-                          headers=_headers(), json=body, timeout=60)
-        if r.status_code in (429, 503) and attempt == 0:
-            time.sleep(10)
+                          headers=_headers(), json=body,
+                          timeout=60 if with_image else 40)
+        if r.status_code == 503 and attempt < 2:      # model quá tải tạm thời -> chờ rồi thử lại
+            time.sleep(15 * (attempt + 1))
             continue
         if r.status_code == 400 and use_thinking and "thinking" in r.text.lower():
-            return call_gemini(model, prompt, b64, use_thinking=False)
-        if not r.ok:
+            return call_gemini(model, prompt, b64, with_image, use_thinking=False)
+        if not r.ok:                                    # 429 (hết quota) / 404 ... -> sang model khác
             raise RuntimeError(f"{r.status_code}: {r.text[:200]}")
-        parts = r.json()["candidates"][0]["content"]["parts"]
-        text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+        out = r.json()["candidates"][0]["content"]["parts"]
+        text = "".join(p.get("text", "") for p in out if not p.get("thought")).strip()
         if not text:
             raise RuntimeError("trả về rỗng")
         return text
-    raise RuntimeError("quá tải (429/503)")
+    raise RuntimeError("quá tải 503 sau 3 lần thử")
 
 
 def ai_analyze(symbol: str, info: dict, image_path: str) -> str:
-    global _working_model, _ai_dead
+    global _working_model, _ai_dead, _ai_dead_reason
     if _ai_dead:
-        raise RuntimeError("AI đã lỗi ở coin trước, bỏ qua để tiết kiệm thời gian")
+        raise RuntimeError(_ai_dead_reason)
 
     with open(image_path, "rb") as f:
         b64 = base64.b64encode(f.read()).decode()
 
-    prompt = f"""Bạn là chuyên gia phân tích kỹ thuật crypto. Hãy phân tích {symbol} khung {INTERVAL}
+    prompt_img = f"""Bạn là chuyên gia phân tích kỹ thuật crypto. Hãy phân tích {symbol} khung {INTERVAL}
 dựa trên ảnh chart đính kèm và số liệu chỉ báo sau:
 {info}
 
@@ -228,11 +233,13 @@ Kịch bản tăng: ...
 Kịch bản giảm: ...
 Nhận định: TĂNG / GIẢM / ĐI NGANG (kèm mức độ tự tin %)
 Lưu ý: đây không phải lời khuyên đầu tư."""
+    prompt_txt = prompt_img.replace("dựa trên ảnh chart đính kèm và số liệu chỉ báo sau",
+                                    "dựa trên số liệu chỉ báo sau")
 
     if _working_model:
         candidates = [_working_model]
     else:
-        candidates = [MODEL]
+        candidates = [MODEL, "gemini-flash-latest"]
         for n in discover_models():
             if n not in candidates:
                 candidates.append(n)
@@ -241,17 +248,25 @@ Lưu ý: đây không phải lời khuyên đầu tư."""
 
     errors = []
     for model in candidates:
-        try:
-            text = call_gemini(model, prompt, b64)
-            _working_model = model
-            print(f"[AI] Dùng model {model}")
-            return text
-        except Exception as e:
-            errors.append(f"{model}: {e}")
-            print(f"[AI] {model} lỗi: {e}")
+        for with_image in (True, False):
+            try:
+                text = call_gemini(model, prompt_img if with_image else prompt_txt, b64, with_image)
+                _working_model = model
+                print(f"[AI] Dùng model {model} ({'có ảnh' if with_image else 'chỉ số liệu'})")
+                return text
+            except requests.exceptions.Timeout:
+                errors.append(f"{model}: timeout ({'có ảnh' if with_image else 'không ảnh'})")
+                print(f"[AI] {model} timeout" + (", thử lại không kèm ảnh" if with_image else ""))
+                continue                      # timeout có ảnh -> thử lại chỉ với số liệu
+            except Exception as e:
+                errors.append(f"{model}: {e}")
+                print(f"[AI] {model} lỗi: {e}")
+                break                         # lỗi khác -> sang model tiếp theo
+    reason = " | ".join(errors)
     if not _working_model:
         _ai_dead = True
-    raise RuntimeError(" | ".join(errors))
+        _ai_dead_reason = reason
+    raise RuntimeError(reason)
 
 
 def rule_based(info: dict) -> str:
