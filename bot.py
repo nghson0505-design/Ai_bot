@@ -1,5 +1,5 @@
 """
-Bot phân tích chart BTC / ETH / SOL bằng AI (Gemini) và gửi về Telegram kèm ảnh chart.
+Bot phân tích chart BTC bằng AI (Gemini) và gửi về Telegram kèm ảnh chart.
 Chạy 1 lần:      python bot.py --once
 Chạy định kỳ:    python bot.py
 """
@@ -18,7 +18,7 @@ TG_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TG_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 
-SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+SYMBOLS = ["BTCUSDT"]
 INTERVAL = os.getenv("INTERVAL", "4h")           # 15m, 1h, 4h, 1d ...
 RUN_EVERY_MIN = int(os.getenv("RUN_EVERY_MIN", "240"))
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
@@ -30,7 +30,6 @@ CANDLES_SHOWN = 100
 def get_klines(symbol: str, interval: str, limit: int = 300) -> pd.DataFrame:
     """Binance bị chặn IP Mỹ (GitHub Actions) nên thử nhiều nguồn theo thứ tự."""
     errors = []
-    # 1) Binance mirror dữ liệu công khai, 2) Binance chính, 3) OKX
     for base in ("https://data-api.binance.vision", "https://api.binance.com"):
         try:
             r = requests.get(
